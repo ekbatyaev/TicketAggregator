@@ -1,18 +1,44 @@
 import UIKit
 
-class ViewController: UIViewController {
+
+
+struct Ticket {
+    let date: String
+    let price: Int
+    let airport: String
+    let source: String
+}
+
+actor TicketStore
+{
+    private var tickets: [Ticket] = []
+    
+    func clear(){
+        tickets.removeAll()
+    }
+    
+    func add(_ newTickets: [Ticket]) -> Int{
+        tickets.append(contentsOf:  newTickets)
+        tickets.sort{$0.price < $1.price}
+        return tickets.count
+    }
+    
+    func allTickets() -> [Ticket]{
+        tickets
+    }
+    
+    func count() -> Int{
+        tickets.count
+    }
+}
+
+@MainActor
+final class ViewController: UIViewController {
     
     // MARK: - Properties
     
-    struct Ticket {
-        let date: String
-        let price: Int
-        let airport: String
-        let source: String
-    }
-    
-    private var tickets: [Ticket] = []
-    private let syncQueue = DispatchQueue(label: "com.ticketaggregator.syncQueue")
+    private let ticketStore = TicketStore()
+    private var displayedTickets: [Ticket] = []
     
     // MARK: - Subviews
     
@@ -99,57 +125,56 @@ class ViewController: UIViewController {
     }
     
     private func start_search() {
-        let group = DispatchGroup()
-        
-        tickets.removeAll()
+        displayedTickets.removeAll()
         table_view.reloadData()
         
         find_tickets_button.isEnabled = false
         find_tickets_button.alpha = 0.6
-        
         activity_indicator.startAnimating()
         status_label.text = "Ищу самые выгодные билеты..."
         
-        run_search(source_name: "Aviasales", queue: DispatchQueue.global(qos: .background), group: group)
-        run_search(source_name: "Skyscanner", queue: DispatchQueue.global(qos: .background), group: group)
-        run_search(source_name: "Tutu", queue: DispatchQueue.global(qos: .background), group: group)
-        run_search(source_name: "Google Flights", queue: DispatchQueue.global(qos: .background), group: group)
-        
-        group.notify(queue: .main) { [weak self] in
+        Task { [weak self] in
             guard let self else { return }
+            
+            await self.ticketStore.clear()
+            
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { [weak self] in
+                    await self?.runSearch(sourceName: "Aviasales")
+                }
+                group.addTask { [weak self] in
+                    await self?.runSearch(sourceName: "Skyscanner")
+                }
+                group.addTask { [weak self] in
+                    await self?.runSearch(sourceName: "Tutu")
+                }
+                group.addTask { [weak self] in
+                    await self?.runSearch(sourceName: "Google Flights")
+                }
+            }
+            
+            self.displayedTickets = await self.ticketStore.allTickets()
+            self.table_view.reloadData()
             
             self.activity_indicator.stopAnimating()
             self.find_tickets_button.isEnabled = true
             self.find_tickets_button.alpha = 1.0
-            self.status_label.text = "Поиск завершён. Найдено билетов: \(self.tickets.count)"
+            self.status_label.text = "Поиск завершён. Найдено билетов: \(self.displayedTickets.count)"
         }
     }
     
-    private func run_search(source_name: String, queue: DispatchQueue, group: DispatchGroup) {
-        group.enter()
+    private func runSearch(sourceName: String) async {
+        let delay = Int.random(in: 1...15)
+        print("\(sourceName) начал поиск. Время: \(delay) сек.")
         
-        queue.async { [weak self] in
-            guard let self else { return }
-            
-            let delay = Int.random(in: 1...15)
-            print("\(source_name) начал поиск. Время: \(delay) сек.")
-            
-            Thread.sleep(forTimeInterval: TimeInterval(delay))
-            
-            let found_tickets = self.generate_tickets(source: source_name)
-            
-            self.syncQueue.async {
-                self.tickets.append(contentsOf: found_tickets)
-                self.tickets.sort { $0.price < $1.price }
-                
-                DispatchQueue.main.async {
-                    self.status_label.text = "\(source_name) завершил поиск. Найдено билетов: \(self.tickets.count)"
-                    self.table_view.reloadData()
-                }
-                
-                group.leave()
-            }
-        }
+        try? await Task.sleep(for: .seconds(delay))
+        
+        let foundTickets = generate_tickets(source: sourceName)
+        let totalCount = await ticketStore.add(foundTickets)
+        
+        displayedTickets = await ticketStore.allTickets()
+        status_label.text = "\(sourceName) завершил поиск. Найдено билетов: \(totalCount)"
+        table_view.reloadData()
     }
     
     private func generate_tickets(source: String) -> [Ticket] {
@@ -170,11 +195,11 @@ class ViewController: UIViewController {
 extension ViewController: UITableViewDataSource {
     
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        tickets.count
+        displayedTickets.count
     }
     
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let ticket = tickets[indexPath.row]
+        let ticket = displayedTickets[indexPath.row]
         let cell = tableView.dequeueReusableCell(withIdentifier: "cell", for: indexPath)
         
         var content = cell.defaultContentConfiguration()
